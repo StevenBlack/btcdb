@@ -34,5 +34,5 @@ create table if not exists public.blockstats
 alter table public.blockstats
     owner to steve;
 
-grant delete, insert, select on public.blockstats to rpc;
+grant delete, insert, update, select on public.blockstats to rpc;
 
