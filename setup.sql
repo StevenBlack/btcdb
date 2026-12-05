@@ -1,4 +1,4 @@
-drop table blockstats;
+-- drop table blockstats;
 create table if not exists public.blockstats
 (
     height         bigint         not null,
