@@ -24,7 +24,7 @@ Get help with by using the `-h` or `--help` flag.
 Usage: btcdb [OPTIONS] [COMMAND]
 
 Commands:
-  coinbase  track the block reward (coinbase) outputs of the early blockchain
+  coinbase  track the block reward (coinbase) outputs of the blockchain
   help      Print this message or the help of the given subcommand(s)
 
 Options:

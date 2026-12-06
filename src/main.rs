@@ -49,7 +49,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// track the block reward (coinbase) outputs of the early blockchain.
+    /// track the block reward (coinbase) outputs of the blockchain.
     Coinbase {
         #[command(subcommand)]
         action: CoinbaseAction,
