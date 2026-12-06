@@ -24,11 +24,11 @@ Get help with by using the `-h` or `--help` flag.
 Usage: btcdb [OPTIONS] [COMMAND]
 
 Commands:
+  config    show, test or edit the btcdb configuration
   coinbase  track the block reward (coinbase) outputs of the blockchain
   help      Print this message or the help of the given subcommand(s)
 
 Options:
-  -c, --config         display configuration information
   -r, --raise <RAISE>  raise the datastore height by an arbitrary nummber of blocks
   -s, --status         display the status of the datastore and the local blockchain
   -u, --update         update the local datastore level with the local Bitcoin blockchain
@@ -99,15 +99,16 @@ Options:
 ```
 btcdb coinbase status                                   # N, output counts, scan position
 btcdb coinbase ingest --through 210000                  # raise N (default 15000)
-btcdb coinbase scan --blocks-dir <node>/blocks          # find first spends
+btcdb coinbase scan                                     # find first spends
 ```
 
 * `ingest --through` is an absolute height. N is the highest height already stored, so raise it
   whenever you like; the next `scan` catches up only the new outputs.
 * `scan` reads the node's `blk*.dat` files directly (handles `xor.dat` obfuscation), with
-  `--workers` parallel readers. It uses `blockstats` for the main chain and skips blocks with no
-  inputs. It records nothing unless every main-chain block in range was found. Without
-  `--blocks-dir` it fetches blocks over RPC instead (slow; `--workers`, `--confirmations`).
+  `--workers` parallel readers. The directory is `blocks_dir` in the config file; override it with
+  `--blocks-dir`, or use `--rpc` to fetch blocks over RPC instead (slow; also `--confirmations`).
+  It uses `blockstats` for the main chain and skips blocks with no inputs. It records nothing
+  unless every main-chain block in range was found.
 * Run `btcdb -u` first so `blockstats` reaches the tip; the scan stops at its last block.
 * The genesis output is not tracked (it is unspendable).
 
@@ -120,6 +121,21 @@ select * from coinbase_output_ages
 where spent_height is not null
 order by age_days_at_spend desc limit 20;
 ```
+
+## Configuration
+
+On first run btcdb writes a commented `config.toml` (mode 0600) with `[sql]`, `[rpc]` and
+`[coinbase]` sections, then asks you to set your credentials.
+
+```
+btcdb config         # same as `config show`: display the configuration in effect
+btcdb config test    # check the database, Bitcoin RPC and blocks directory
+btcdb config edit    # open the config file in $EDITOR (falls back to $VISUAL, then vi)
+```
+
+The file lives in the platform's local config directory, for example
+`~/Library/Application Support/btcdb/config.toml` on macOS. `blocks_dir` defaults to Bitcoin
+Core's usual location for your OS. Settings you omit fall back to their defaults.
 
 ----
 

@@ -11,15 +11,7 @@ pub struct DataStore {
 
 impl DataStore {
     pub async fn new(spec: SQLConfig) -> Self {
-        let (client, connection) = tokio_postgres::connect(
-            &format!(
-                "host={} user={} password={} dbname={}",
-                spec.host,
-                spec.username,
-                spec.password,
-                spec.dbname
-            )
-            , NoTls)
+        let (client, connection) = tokio_postgres::connect(&spec.connection_string(), NoTls)
             .await.unwrap();
             // The connection object performs the actual communication with the database,
             // so spawn it off to run on its own.

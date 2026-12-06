@@ -557,7 +557,13 @@ async fn scan_files(
     }
 
     let key = read_xor_key(blocks_dir)?;
-    let mut files: Vec<PathBuf> = std::fs::read_dir(blocks_dir)?
+    let mut files: Vec<PathBuf> = std::fs::read_dir(blocks_dir)
+        .map_err(|e| {
+            format!(
+                "cannot read the blocks directory {}: {e}\n  set it with `btcdb config edit`, pass --blocks-dir, or use --rpc",
+                blocks_dir.display()
+            )
+        })?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|p| {
             p.file_name()
