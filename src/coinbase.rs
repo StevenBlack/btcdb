@@ -9,13 +9,15 @@
 //!   still unspent. Each row carries `spend_checked_height`, so outputs added later (by
 //!   raising `N`) are caught up from their own height without rescanning the others.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Instant;
 
-use bitcoin::{OutPoint, Script, Txid};
+use bitcoin::block::Header;
+use bitcoin::{Block, BlockHash, OutPoint, Script, Txid};
 use bitcoincore_rpc::{Auth, RpcApi};
 use tokio_postgres::Client;
 
@@ -264,7 +266,12 @@ async fn ingest_range(mode: &Mode, from: u64, to: u64) -> Result<u64, BoxErr> {
 /// Scans each block from the lowest `spend_checked_height` of any unspent output up to
 /// `tip - confirmations`, so a freshly raised `N` is caught up and the rest resume where
 /// they left off.
-pub async fn scan(mode: &Mode, confirmations: u64, workers: usize) -> Result<(), BoxErr> {
+pub async fn scan(
+    mode: &Mode,
+    confirmations: u64,
+    workers: usize,
+    blocks_dir: Option<PathBuf>,
+) -> Result<(), BoxErr> {
     let rpc = &mode.rpc.rpc;
     let client = &mode.store.client;
 
@@ -302,6 +309,10 @@ pub async fn scan(mode: &Mode, confirmations: u64, workers: usize) -> Result<(),
         pending.len()
     );
 
+    if let Some(dir) = blocks_dir {
+        return scan_files(mode, &dir, workers, &pending, lowest, target).await;
+    }
+
     // Blocks that `blockstats` says have no non-coinbase inputs cannot contain a spend.
     // Each is still confirmed against the node's block hash before it is skipped.
     let no_input_rows = client
@@ -335,34 +346,7 @@ pub async fn scan(mode: &Mode, confirmations: u64, workers: usize) -> Result<(),
         let BatchResult { hits, skipped } = scan_blocks(&clients, &heights, &pending, &no_inputs)?;
         skipped_total += skipped;
 
-        in_transaction(client, async || {
-            for (outpoint, height, time, spending_txid) in &hits {
-                client
-                    .execute(
-                        "UPDATE public.coinbase_outputs
-                         SET spent_height = $3, spent_time = $4, spending_txid = $5
-                         WHERE txid = $1 AND vout = $2",
-                        &[
-                            &outpoint.txid.to_string(),
-                            &(outpoint.vout as i32),
-                            &(*height as i64),
-                            time,
-                            &spending_txid.to_string(),
-                        ],
-                    )
-                    .await?;
-            }
-            client
-                .execute(
-                    "UPDATE public.coinbase_outputs
-                     SET spend_checked_height = $1
-                     WHERE spent_height IS NULL AND NOT unspendable AND spend_checked_height < $1",
-                    &[&(end as i64)],
-                )
-                .await?;
-            Ok::<(), BoxErr>(())
-        })
-        .await?;
+        record_batch(client, &hits, end).await?;
 
         for (outpoint, ..) in &hits {
             pending.remove(outpoint);
@@ -382,6 +366,278 @@ pub async fn scan(mode: &Mode, confirmations: u64, workers: usize) -> Result<(),
         );
         next = end + 1;
     }
+    Ok(())
+}
+
+/// Store the spends found in a scan and advance every unspent output's checked height to `end`.
+async fn record_batch(client: &Client, hits: &[Hit], end: u64) -> Result<(), BoxErr> {
+    in_transaction(client, async || {
+        for (outpoint, height, time, spending_txid) in hits {
+            client
+                .execute(
+                    "UPDATE public.coinbase_outputs
+                     SET spent_height = $3, spent_time = $4, spending_txid = $5
+                     WHERE txid = $1 AND vout = $2",
+                    &[
+                        &outpoint.txid.to_string(),
+                        &(outpoint.vout as i32),
+                        &(*height as i64),
+                        time,
+                        &spending_txid.to_string(),
+                    ],
+                )
+                .await?;
+        }
+        client
+            .execute(
+                "UPDATE public.coinbase_outputs
+                 SET spend_checked_height = $1
+                 WHERE spent_height IS NULL AND NOT unspendable AND spend_checked_height < $1",
+                &[&(end as i64)],
+            )
+            .await?;
+        Ok::<(), BoxErr>(())
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scanning the node's block files (blk*.dat) directly
+// ---------------------------------------------------------------------------------------------
+
+/// Network magic that precedes every block in a mainnet `blk*.dat` file.
+const MAINNET_MAGIC: [u8; 4] = [0xf9, 0xbe, 0xb4, 0xd9];
+
+/// What one block file contributed to a scan.
+struct FileResult {
+    hits: Vec<Hit>,
+    /// heights of the main-chain blocks found in the file
+    seen: Vec<u64>,
+    skipped: u64,
+}
+
+/// The obfuscation key Bitcoin Core applies to its block files (`xor.dat`); zero when absent.
+fn read_xor_key(blocks_dir: &Path) -> Result<[u8; 8], BoxErr> {
+    let path = blocks_dir.join("xor.dat");
+    match std::fs::read(&path) {
+        Ok(bytes) if bytes.len() == 8 => {
+            let mut key = [0u8; 8];
+            key.copy_from_slice(&bytes);
+            Ok(key)
+        }
+        Ok(bytes) => {
+            Err(format!("{} has unexpected length {}", path.display(), bytes.len()).into())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok([0u8; 8]),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Copy `buf[start..start + len]`, removing the file obfuscation (the key repeats from byte 0).
+fn unxor(buf: &[u8], start: usize, len: usize, key: &[u8; 8]) -> Vec<u8> {
+    let mut out = buf[start..start + len].to_vec();
+    if *key != [0u8; 8] {
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte ^= key[(start + i) % 8];
+        }
+    }
+    out
+}
+
+/// Scan one `blk*.dat` file: every block on the main chain (per `heights`) is checked for
+/// spends of the `pending` outputs. Blocks not on the main chain are ignored.
+fn scan_block_file(
+    path: &Path,
+    key: &[u8; 8],
+    heights: &HashMap<BlockHash, u64>,
+    no_inputs: &HashSet<BlockHash>,
+    pending: &HashMap<OutPoint, u64>,
+) -> Result<FileResult, String> {
+    let name = path.display();
+    let buf = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+    let mut out = FileResult { hits: Vec::new(), seen: Vec::new(), skipped: 0 };
+
+    let mut pos = 0usize;
+    while pos + 8 <= buf.len() {
+        let frame = unxor(&buf, pos, 8, key);
+        if frame[..4] != MAINNET_MAGIC[..] {
+            break; // zero padding after the last block (or an unreadable tail)
+        }
+        let size = u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]) as usize;
+        let start = pos + 8;
+        if size < 80 || start + size > buf.len() {
+            return Err(format!("{name}: truncated block record at offset {pos}"));
+        }
+        pos = start + size;
+
+        let header: Header = bitcoin::consensus::deserialize(&unxor(&buf, start, 80, key))
+            .map_err(|e| format!("{name}: bad block header at offset {start}: {e}"))?;
+        let hash = header.block_hash();
+        let Some(&height) = heights.get(&hash) else { continue };
+        out.seen.push(height);
+        if no_inputs.contains(&hash) {
+            out.skipped += 1;
+            continue;
+        }
+
+        let block: Block = bitcoin::consensus::deserialize(&unxor(&buf, start, size, key))
+            .map_err(|e| format!("{name}: bad block at height {height}: {e}"))?;
+        let time = block.header.time as i64;
+        for tx in block.txdata.iter().skip(1) {
+            for input in &tx.input {
+                if let Some(&checked) = pending.get(&input.previous_output) {
+                    if checked < height {
+                        out.hits.push((input.previous_output, height, time, tx.compute_txid()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Scan for spends by reading the node's block files instead of asking for each block over RPC.
+///
+/// The main chain is taken from the `blockstats` table (height -> block hash), so blocks in the
+/// files that are not on it (stale forks) are ignored. Nothing is recorded unless every
+/// main-chain block in range was found, so a partial pass never advances the scan position.
+async fn scan_files(
+    mode: &Mode,
+    blocks_dir: &Path,
+    workers: usize,
+    pending: &HashMap<OutPoint, u64>,
+    lowest: u64,
+    target: u64,
+) -> Result<(), BoxErr> {
+    let client = &mode.store.client;
+
+    let rows = client
+        .query(
+            "SELECT height, blockhash, ins FROM public.blockstats
+             WHERE height > $1 AND height <= $2",
+            &[&(lowest as i64), &(target as i64)],
+        )
+        .await?;
+    let mut heights: HashMap<BlockHash, u64> = HashMap::with_capacity(rows.len());
+    let mut no_inputs: HashSet<BlockHash> = HashSet::new();
+    let mut effective_target = lowest;
+    let mut tip_hash = String::new();
+    for row in &rows {
+        let height = row.get::<_, i64>(0) as u64;
+        let hash_text = row.get::<_, &str>(1);
+        let hash = BlockHash::from_str(hash_text)?;
+        heights.insert(hash, height);
+        if row.get::<_, i64>(2) == 0 {
+            no_inputs.insert(hash);
+        }
+        if height > effective_target {
+            effective_target = height;
+            tip_hash = hash_text.to_string();
+        }
+    }
+    let expected = effective_target - lowest;
+    if heights.len() as u64 != expected {
+        return Err(format!(
+            "blockstats has gaps between blocks {} and {effective_target}: {} rows, expected {expected}",
+            lowest + 1,
+            heights.len()
+        )
+        .into());
+    }
+    if effective_target < target {
+        println!("blockstats ends at block {effective_target}; scanning through it (run `btcdb -u` to extend it)");
+    }
+    // Make sure blockstats and the node agree on the chain.
+    let node_hash = mode.rpc.rpc.get_block_hash(effective_target)?.to_string();
+    if node_hash != tip_hash {
+        return Err(format!(
+            "blockstats disagrees with the node at block {effective_target} (reorg?); update blockstats and retry"
+        )
+        .into());
+    }
+
+    let key = read_xor_key(blocks_dir)?;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(blocks_dir)?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("blk") && n.ends_with(".dat"))
+        })
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Err(format!("no blk*.dat files found in {}", blocks_dir.display()).into());
+    }
+    println!(
+        "reading {} block files from {} with {workers} workers; looking for spends in blocks {}..={effective_target} of {} unspent coinbase outputs",
+        files.len(),
+        blocks_dir.display(),
+        lowest + 1,
+        pending.len()
+    );
+
+    let started = Instant::now();
+    let next_file = AtomicUsize::new(0);
+    let files_done = AtomicUsize::new(0);
+    let outcomes: Vec<Result<Vec<FileResult>, String>> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers.max(1))
+            .map(|_| {
+                let (files, key, heights, no_inputs) = (&files, &key, &heights, &no_inputs);
+                let (next_file, files_done) = (&next_file, &files_done);
+                scope.spawn(move || -> Result<Vec<FileResult>, String> {
+                    let mut results = Vec::new();
+                    loop {
+                        let i = next_file.fetch_add(1, Ordering::Relaxed);
+                        let Some(path) = files.get(i) else { break };
+                        results.push(scan_block_file(path, key, heights, no_inputs, pending)?);
+                        let done = files_done.fetch_add(1, Ordering::Relaxed) + 1;
+                        if done % 10 == 0 || done == files.len() {
+                            println!(
+                                "processed {done}/{} block files [{:.0}s elapsed]",
+                                files.len(),
+                                started.elapsed().as_secs_f64()
+                            );
+                        }
+                    }
+                    Ok(results)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err("scan worker panicked".to_string())))
+            .collect()
+    });
+
+    let mut hits: Vec<Hit> = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::with_capacity(heights.len());
+    let mut skipped = 0u64;
+    for outcome in outcomes {
+        for file in outcome? {
+            hits.extend(file.hits);
+            seen.extend(file.seen);
+            skipped += file.skipped;
+        }
+    }
+    if seen.len() as u64 != expected {
+        let missing: Vec<u64> = (lowest + 1..=effective_target)
+            .filter(|h| !seen.contains(h))
+            .take(10)
+            .collect();
+        return Err(format!(
+            "found {} of {expected} main-chain blocks in the block files (first missing heights: {missing:?}); nothing was recorded",
+            seen.len()
+        )
+        .into());
+    }
+
+    record_batch(client, &hits, effective_target).await?;
+    println!(
+        "done: {} spends found through block {effective_target} ({skipped} blocks skipped as input-free) in {:.0}s",
+        hits.len(),
+        started.elapsed().as_secs_f64()
+    );
     Ok(())
 }
 
@@ -416,4 +672,116 @@ pub async fn status(mode: &Mode) -> Result<(), BoxErr> {
         println!("unspent outputs checked for spends through block: {scanned}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bitcoin::absolute::LockTime;
+    use bitcoin::block::Version;
+    use bitcoin::hashes::Hash;
+    use bitcoin::{
+        transaction, Amount, CompactTarget, ScriptBuf, Sequence, Transaction, TxIn, TxMerkleNode,
+        TxOut, Witness,
+    };
+
+    fn tx_spending(inputs: Vec<OutPoint>) -> Transaction {
+        Transaction {
+            version: transaction::Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: inputs
+                .into_iter()
+                .map(|previous_output| TxIn {
+                    previous_output,
+                    script_sig: ScriptBuf::new(),
+                    sequence: Sequence::MAX,
+                    witness: Witness::new(),
+                })
+                .collect(),
+            output: vec![TxOut { value: Amount::from_sat(1), script_pubkey: ScriptBuf::new() }],
+        }
+    }
+
+    fn block(nonce: u32, txdata: Vec<Transaction>) -> Block {
+        Block {
+            header: Header {
+                version: Version::ONE,
+                prev_blockhash: BlockHash::all_zeros(),
+                merkle_root: TxMerkleNode::all_zeros(),
+                time: 1_231_006_505 + nonce,
+                bits: CompactTarget::from_consensus(0x1d00ffff),
+                nonce,
+            },
+            txdata,
+        }
+    }
+
+    /// Frame blocks like a blk*.dat file, add trailing zero padding, then obfuscate with `key`.
+    fn block_file(blocks: &[&Block], key: &[u8; 8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for b in blocks {
+            let raw = bitcoin::consensus::serialize(*b);
+            bytes.extend_from_slice(&MAINNET_MAGIC);
+            bytes.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&raw);
+        }
+        bytes.extend_from_slice(&[0u8; 32]);
+        for (i, byte) in bytes.iter_mut().enumerate() {
+            *byte ^= key[i % 8];
+        }
+        bytes
+    }
+
+    #[test]
+    fn finds_spend_in_obfuscated_block_file() {
+        let target = OutPoint::new(Txid::from_byte_array([7u8; 32]), 0);
+        let other = OutPoint::new(Txid::from_byte_array([9u8; 32]), 3);
+        let coinbase = tx_spending(vec![OutPoint::null()]);
+        let spender = tx_spending(vec![other, target]);
+
+        let on_chain = block(1, vec![coinbase.clone(), spender.clone()]);
+        let stale_fork = block(2, vec![coinbase.clone(), spender]); // not in the height map
+        let empty = block(3, vec![coinbase]); // on chain, flagged as having no inputs
+
+        let heights = HashMap::from([(on_chain.block_hash(), 50u64), (empty.block_hash(), 51u64)]);
+        let no_inputs = HashSet::from([empty.block_hash()]);
+        let pending = HashMap::from([(target, 10u64)]);
+
+        for key in [[0u8; 8], [1, 2, 3, 4, 5, 6, 7, 8]] {
+            let path = std::env::temp_dir().join(format!(
+                "btcdb-test-blk-{}-{}.dat",
+                std::process::id(),
+                key[0]
+            ));
+            std::fs::write(&path, block_file(&[&stale_fork, &on_chain, &empty], &key)).unwrap();
+            let result = scan_block_file(&path, &key, &heights, &no_inputs, &pending).unwrap();
+            std::fs::remove_file(&path).unwrap();
+
+            let mut seen = result.seen.clone();
+            seen.sort();
+            assert_eq!(seen, vec![50, 51]);
+            assert_eq!(result.skipped, 1);
+            assert_eq!(result.hits.len(), 1);
+            let (outpoint, height, time, _txid) = &result.hits[0];
+            assert_eq!(*outpoint, target);
+            assert_eq!(*height, 50);
+            assert_eq!(*time, on_chain.header.time as i64);
+        }
+    }
+
+    #[test]
+    fn already_checked_heights_are_not_reported() {
+        let target = OutPoint::new(Txid::from_byte_array([7u8; 32]), 0);
+        let coinbase = tx_spending(vec![OutPoint::null()]);
+        let b = block(1, vec![coinbase, tx_spending(vec![target])]);
+        let heights = HashMap::from([(b.block_hash(), 50u64)]);
+        let pending = HashMap::from([(target, 50u64)]); // already checked through block 50
+
+        let key = [0u8; 8];
+        let path = std::env::temp_dir().join(format!("btcdb-test-blk-{}-checked.dat", std::process::id()));
+        std::fs::write(&path, block_file(&[&b], &key)).unwrap();
+        let result = scan_block_file(&path, &key, &heights, &HashSet::new(), &pending).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(result.hits.is_empty());
+    }
 }

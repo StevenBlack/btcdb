@@ -74,6 +74,9 @@ enum CoinbaseAction {
         /// number of parallel RPC connections used to fetch blocks.
         #[arg(long, default_value_t = coinbase::DEFAULT_WORKERS)]
         workers: usize,
+        /// read the node's blocks/ directory (blk*.dat files) instead of fetching blocks over RPC.
+        #[arg(long)]
+        blocks_dir: Option<std::path::PathBuf>,
     },
 }
 
@@ -90,8 +93,8 @@ async fn main()  -> Result<(), Error> {
         let result = match action {
             CoinbaseAction::Status => coinbase::status(&mode).await,
             CoinbaseAction::Ingest { through } => coinbase::ingest(&mode, through).await,
-            CoinbaseAction::Scan { confirmations, workers } => {
-                coinbase::scan(&mode, confirmations, workers).await
+            CoinbaseAction::Scan { confirmations, workers, blocks_dir } => {
+                coinbase::scan(&mode, confirmations, workers, blocks_dir).await
             }
         };
         if let Err(e) = result {
