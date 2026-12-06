@@ -17,10 +17,14 @@ because I use it all the time, it's awesome, and it's free.
 
 Get help with by using the `-h` or `--help` flag.
 
-**Take note**: You'll need a copy of Bitcoin Core running and addressable.
+**Take note**: You'll need a copy of Bitcoin Core running and addressable, and Rust 1.100 or newer
+(edition 2024). Create the tables with `psql -d bitcoin -f setup.sql`.
 
 ```
 Usage: btcdb [OPTIONS]
+
+Commands:
+  coinbase  track the block reward (coinbase) outputs of the early blockchain
 
 Options:
   -c, --config         display configuration information
@@ -62,6 +66,36 @@ local blockchain.
         blockchain height: 844006
         store height: 844003
         store is 3 blocks behind the local blockchain 
+
+## Coinbase output tracking
+
+Tracks every block reward (coinbase) output from block 1 up to a height **N**, and records when
+each was mined and when it was first spent. Use it to see when old coins move.
+
+```
+btcdb coinbase status                                   # N, output counts, scan position
+btcdb coinbase ingest --through 210000                  # raise N (default 15000)
+btcdb coinbase scan --blocks-dir <node>/blocks          # find first spends
+```
+
+* `ingest --through` is an absolute height. N is the highest height already stored, so raise it
+  whenever you like; the next `scan` catches up only the new outputs.
+* `scan` reads the node's `blk*.dat` files directly (handles `xor.dat` obfuscation), with
+  `--workers` parallel readers. It uses `blockstats` for the main chain and skips blocks with no
+  inputs. It records nothing unless every main-chain block in range was found. Without
+  `--blocks-dir` it fetches blocks over RPC instead (slow; `--workers`, `--confirmations`).
+* Run `btcdb -u` first so `blockstats` reaches the tip; the scan stops at its last block.
+* The genesis output is not tracked (it is unspendable).
+
+Tables (see `setup.sql`): `coinbase_outputs` (mined and spent columns per output) and the view
+`coinbase_output_ages` (adds age at first spend).
+
+```sql
+-- the oldest coinbase outputs that have moved
+select * from coinbase_output_ages
+where spent_height is not null
+order by age_days_at_spend desc limit 20;
+```
 
 ## How fast is this bridge?
 
