@@ -21,10 +21,11 @@ Get help with by using the `-h` or `--help` flag.
 (edition 2024). Create the tables with `psql -d bitcoin -f setup.sql`.
 
 ```
-Usage: btcdb [OPTIONS]
+Usage: btcdb [OPTIONS] [COMMAND]
 
 Commands:
   coinbase  track the block reward (coinbase) outputs of the early blockchain
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
   -c, --config         display configuration information
@@ -37,7 +38,12 @@ Options:
 
 Presently this repo offers:
 
-1. Mapping between the [getblockstats api endpoint](https://developer.bitcoin.org/reference/rpc/getblockstats.html)
+* Bridging between the Bitcoin blockchain and a PostgreSQL database of block header data.
+* Insight into the coinbase reward outputs of the blockchain: when these rewards were paid out, and when they were spent.
+
+### Block header data in PostgreSQL
+
+The mapping between the [getblockstats api endpoint](https://developer.bitcoin.org/reference/rpc/getblockstats.html)
 and a PostgreSQL table named `blockstats` which contains a column for (almost) each field returned
 by the `getblockstats` api call.
   * We can **raise** the PostgreSQL `blockstats` table by an arbitrary number of blocks:
@@ -51,7 +57,7 @@ by the `getblockstats` api call.
         $ btcdb -u 
 
 
-2. Display the **status** of the local `blockstats` table and the local copy of the blockchain.
+We can display the **status** of the local `blockstats` table and the local copy of the blockchain.
 
         # display the status of the PostgreSQL table to the tip of the local blockchain.  
         $ btcdb -s
@@ -59,7 +65,7 @@ by the `getblockstats` api call.
         store height: 844003
         store is 3 blocks behind the local blockchain
 
-3. Presently calling `btcdb` without flags or options returns the status of the store and the
+Presently calling `btcdb` without flags or options returns the status of the store and the
 local blockchain.
 
         $ btcdb
@@ -67,10 +73,10 @@ local blockchain.
         store height: 844003
         store is 3 blocks behind the local blockchain 
 
-## Coinbase output tracking
+### Coinbase output tracking
 
 Tracks every block reward (coinbase) output from block 1 up to a height **N**, and records when
-each was mined and when it was first spent. Use it to see when old coins move.
+each was mined and when it was first spent. Use it to see when block rewards move.
 
 ```
 btcdb coinbase status                                   # N, output counts, scan position
@@ -97,7 +103,9 @@ where spent_height is not null
 order by age_days_at_spend desc limit 20;
 ```
 
-## How fast is this bridge?
+----
+
+## How fast is the block header bridge to PostgreSQL?
 
 ### Loading the `blockstats` table
 
