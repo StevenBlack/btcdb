@@ -38,8 +38,46 @@ Options:
 
 Presently this repo offers:
 
+* Configuring the Bitcoin blockchain data source, and the PostgreSQL database data store.
 * Bridging between the Bitcoin blockchain and a PostgreSQL database of block header data.
 * Insight into the coinbase reward outputs of the blockchain: when these rewards were paid out, and when they were spent.
+
+### Configuration
+
+Use the `btcdb config` command to show and configure the Bitcoin blockchain data source, and the PostgreSQL database data store.
+
+On first run btcdb writes a commented `config.toml` (mode 0600) with `[sql]`, `[rpc]` and
+`[coinbase]` sections, then asks you to set your credentials.
+
+```
+btcdb config         # same as `config show`: display the configuration in effect
+btcdb config test    # check the database, Bitcoin RPC and blocks directory
+btcdb config edit    # open the config file in $EDITOR (falls back to $VISUAL, then vi)
+```
+
+The file lives in the platform's local config directory, for example
+`~/Library/Application Support/btcdb/config.toml` on macOS. `blocks_dir` defaults to Bitcoin
+Core's usual location for your OS. Settings you omit fall back to their defaults.
+
+You can get configuration help with `btcdb config -h` or `$ btcdb config --help`.
+
+```
+$ btcdb config -h
+
+show, test or edit the btcdb configuration (default: show)
+
+Usage: btcdb config [COMMAND]
+
+Commands:
+  show  display the configuration in effect
+  test  check that the database, Bitcoin RPC and blocks directory settings work
+  edit  open the configuration file in $EDITOR
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
 
 ### Block header data in PostgreSQL
 
@@ -81,7 +119,8 @@ each was mined and when it was first spent. Use it to see when block rewards mov
 Issue `btcdb coinbase -h` to get help.
 
 ```
-btcdb coinbase -h
+$ btcdb coinbase -h
+
 track the block reward (coinbase) outputs of the blockchain
 
 Usage: btcdb coinbase <COMMAND>
@@ -121,21 +160,6 @@ select * from coinbase_output_ages
 where spent_height is not null
 order by age_days_at_spend desc limit 20;
 ```
-
-## Configuration
-
-On first run btcdb writes a commented `config.toml` (mode 0600) with `[sql]`, `[rpc]` and
-`[coinbase]` sections, then asks you to set your credentials.
-
-```
-btcdb config         # same as `config show`: display the configuration in effect
-btcdb config test    # check the database, Bitcoin RPC and blocks directory
-btcdb config edit    # open the config file in $EDITOR (falls back to $VISUAL, then vi)
-```
-
-The file lives in the platform's local config directory, for example
-`~/Library/Application Support/btcdb/config.toml` on macOS. `blocks_dir` defaults to Bitcoin
-Core's usual location for your OS. Settings you omit fall back to their defaults.
 
 ----
 
