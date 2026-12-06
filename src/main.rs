@@ -6,11 +6,12 @@
 /// This file may not be copied, modified, or distributed
 /// except according to those terms.
 ///
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use tokio_postgres::Error;
 
 use utils::*;
 
+mod coinbase;
 mod config;
 mod datastore;
 mod modes;
@@ -38,9 +39,42 @@ struct Cli {
     #[clap(short, long)]
     update: bool,
 
+    #[command(subcommand)]
+    command: Option<Commands>,
+
     // /// verbose output from commands.
     // #[clap(short, long)]
     // verbose: bool,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// track the block reward (coinbase) outputs of the early blockchain.
+    Coinbase {
+        #[command(subcommand)]
+        action: CoinbaseAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum CoinbaseAction {
+    /// show how far the coinbase tables have been ingested and scanned.
+    Status,
+    /// record the coinbase outputs of every block up to a height (N).
+    Ingest {
+        /// ingest every block through this height.
+        #[arg(long, default_value_t = 15_000)]
+        through: u64,
+    },
+    /// find the first spend of every tracked, still-unspent coinbase output.
+    Scan {
+        /// stay this many blocks behind the tip, to avoid recording spends that a reorg could undo.
+        #[arg(long, default_value_t = coinbase::DEFAULT_CONFIRMATIONS)]
+        confirmations: u64,
+        /// number of parallel RPC connections used to fetch blocks.
+        #[arg(long, default_value_t = coinbase::DEFAULT_WORKERS)]
+        workers: usize,
+    },
 }
 
 #[tokio::main]
@@ -51,6 +85,21 @@ async fn main()  -> Result<(), Error> {
 
     // our mode of operation
     let mode = modes::Mode::new().await;
+
+    if let Some(Commands::Coinbase { action }) = cli.command {
+        let result = match action {
+            CoinbaseAction::Status => coinbase::status(&mode).await,
+            CoinbaseAction::Ingest { through } => coinbase::ingest(&mode, through).await,
+            CoinbaseAction::Scan { confirmations, workers } => {
+                coinbase::scan(&mode, confirmations, workers).await
+            }
+        };
+        if let Err(e) = result {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     if cli.config {
         config();
