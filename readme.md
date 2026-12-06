@@ -78,6 +78,24 @@ local blockchain.
 Tracks every block reward (coinbase) output from block 1 up to a height **N**, and records when
 each was mined and when it was first spent. Use it to see when block rewards move.
 
+Issue `btcdb coinbase -h` to get help.
+
+```
+btcdb coinbase -h
+track the block reward (coinbase) outputs of the blockchain
+
+Usage: btcdb coinbase <COMMAND>
+
+Commands:
+  status  show how far the coinbase tables have been ingested and scanned
+  ingest  record the coinbase outputs of every block up to a height (N)
+  scan    find the first spend of every tracked, still-unspent coinbase output
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
 ```
 btcdb coinbase status                                   # N, output counts, scan position
 btcdb coinbase ingest --through 210000                  # raise N (default 15000)
