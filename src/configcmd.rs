@@ -81,7 +81,13 @@ pub async fn test() -> bool {
         report("FAIL", message);
     };
 
+    println!();
+    println!("==========================");
+    println!("configuration test results");
+    println!("==========================");
+
     let path = config::get_config_file();
+    println!();
     println!("configuration file");
     if path.is_file() {
         report(" ok ", path.display());
@@ -90,6 +96,7 @@ pub async fn test() -> bool {
     }
 
     // PostgreSQL
+    println!();
     println!("PostgreSQL");
     match SQLConfig::figment().extract::<SQLConfig>() {
         Err(e) => fail(format!("[sql] settings are not valid: {e}")),
@@ -153,6 +160,7 @@ pub async fn test() -> bool {
     }
 
     // Bitcoin Core RPC
+    println!();
     println!("Bitcoin Core RPC");
     match RPCConfig::figment().extract::<RPCConfig>() {
         Err(e) => fail(format!("[rpc] settings are not valid: {e}")),
@@ -178,6 +186,7 @@ pub async fn test() -> bool {
     }
 
     // Blocks directory
+    println!();
     println!("coinbase blocks directory");
     match CoinbaseConfig::figment().extract::<CoinbaseConfig>() {
         Err(e) => fail(format!("[coinbase] settings are not valid: {e}")),
