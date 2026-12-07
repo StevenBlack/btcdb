@@ -16,6 +16,7 @@ mod config;
 mod configcmd;
 mod datastore;
 mod modes;
+mod moves;
 mod rpcclient;
 mod utils;
 
@@ -77,6 +78,24 @@ enum CoinbaseAction {
         /// ingest every block through this height.
         #[arg(long, default_value_t = 15_000)]
         through: u64,
+    },
+    /// report which recently spent coinbase outputs moved again (nothing is stored).
+    Moves {
+        /// look back this many days for first spends of coinbase outputs.
+        #[arg(long, default_value_t = 30)]
+        days: u64,
+        /// number of parallel RPC connections used to fetch blocks.
+        #[arg(long, default_value_t = coinbase::DEFAULT_WORKERS)]
+        workers: usize,
+        /// list at most this many transactions that moved again.
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+        /// the node's blocks/ directory (blk*.dat files); defaults to `blocks_dir` in the config file.
+        #[arg(long)]
+        blocks_dir: Option<std::path::PathBuf>,
+        /// fetch blocks over RPC instead of reading block files (slow).
+        #[arg(long, conflicts_with = "blocks_dir")]
+        rpc: bool,
     },
     /// find the first spend of every tracked, still-unspent coinbase output.
     Scan {
@@ -146,6 +165,16 @@ async fn main()  -> Result<(), Error> {
         let result = match action {
             CoinbaseAction::Status => coinbase::status(&mode).await,
             CoinbaseAction::Ingest { through } => coinbase::ingest(&mode, through).await,
+            CoinbaseAction::Moves { days, workers, limit, blocks_dir, rpc } => {
+                let blocks_dir = if rpc {
+                    None
+                } else {
+                    Some(blocks_dir.unwrap_or_else(|| {
+                        std::path::PathBuf::from(config::get_coinbaseconfig().blocks_dir)
+                    }))
+                };
+                moves::run(&mode, days, workers, limit, blocks_dir).await
+            }
             CoinbaseAction::Scan { confirmations, workers, blocks_dir, rpc } => {
                 let blocks_dir = if rpc {
                     None

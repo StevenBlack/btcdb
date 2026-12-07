@@ -139,6 +139,7 @@ Options:
 btcdb coinbase status                                   # N, output counts, scan position
 btcdb coinbase ingest --through 210000                  # raise N (default 15000)
 btcdb coinbase scan                                     # find first spends
+btcdb coinbase moves --days 30                          # which recent first spends moved again?
 ```
 
 * `ingest --through` is an absolute height. N is the highest height already stored, so raise it
@@ -149,6 +150,11 @@ btcdb coinbase scan                                     # find first spends
   It uses `blockstats` for the main chain and skips blocks with no inputs. It records nothing
   unless every main-chain block in range was found.
 * Run `btcdb -u` first so `blockstats` reaches the tip; the scan stops at its last block.
+* `moves` is a one-off report (nothing is stored): it takes coinbase outputs first spent in the last
+  `--days`, follows the outputs of those spending transactions to the tip, and lists which moved
+  again and how fast. A second move is a clue, not proof: it may be a sale, or a hop between
+  wallets. Run `scan` first so the first spends are up to date. Like `scan` it reads the newest
+  block files (newest first, stopping once the range is covered); `--rpc` fetches over RPC (slow).
 * The genesis output is not tracked (it is unspendable).
 
 Tables (see `setup.sql`): `coinbase_outputs` (mined and spent columns per output) and the view

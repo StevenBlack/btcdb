@@ -29,7 +29,7 @@ type BoxErr = Box<dyn std::error::Error>;
 /// Blocks per database transaction while ingesting.
 const INGEST_BATCH: u64 = 1_000;
 /// Blocks per database transaction while scanning for spends.
-const SCAN_BATCH: u64 = 500;
+pub(crate) const SCAN_BATCH: u64 = 500;
 /// Default number of blocks to stay behind the tip when scanning, to avoid recording spends
 /// from blocks that may be reorganised away.
 pub const DEFAULT_CONFIRMATIONS: u64 = 6;
@@ -38,17 +38,18 @@ pub const DEFAULT_CONFIRMATIONS: u64 = 6;
 pub const DEFAULT_WORKERS: usize = 4;
 
 /// A spend found while scanning: outpoint, block height, block time, spending txid.
-type Hit = (OutPoint, u64, i64, Txid);
+pub(crate) type Hit = (OutPoint, u64, i64, Txid);
 
 /// Result of scanning one batch of blocks.
-struct BatchResult {
-    hits: Vec<Hit>,
+pub(crate) struct BatchResult {
+    pub(crate) hits: Vec<Hit>,
     /// blocks skipped because `blockstats` says they have no non-coinbase inputs
-    skipped: u64,
+    #[allow(dead_code)]
+    pub(crate) skipped: u64,
 }
 
 /// A fresh Bitcoin RPC client from the configuration (one per worker thread).
-fn new_rpc_client() -> Result<bitcoincore_rpc::Client, BoxErr> {
+pub(crate) fn new_rpc_client() -> Result<bitcoincore_rpc::Client, BoxErr> {
     let config = get_rpcconfig();
     Ok(bitcoincore_rpc::Client::new(
         config.url.as_str(),
@@ -60,7 +61,7 @@ fn new_rpc_client() -> Result<bitcoincore_rpc::Client, BoxErr> {
 ///
 /// A block whose hash matches an entry of `no_inputs` (blocks `blockstats` records with
 /// `ins = 0`) cannot contain a spend and is not downloaded.
-fn scan_blocks(
+pub(crate) fn scan_blocks(
     clients: &[bitcoincore_rpc::Client],
     heights: &[u64],
     pending: &HashMap<OutPoint, u64>,
@@ -406,7 +407,7 @@ async fn record_batch(client: &Client, hits: &[Hit], end: u64) -> Result<(), Box
 // ---------------------------------------------------------------------------------------------
 
 /// Network magic that precedes every block in a mainnet `blk*.dat` file.
-const MAINNET_MAGIC: [u8; 4] = [0xf9, 0xbe, 0xb4, 0xd9];
+pub(crate) const MAINNET_MAGIC: [u8; 4] = [0xf9, 0xbe, 0xb4, 0xd9];
 
 /// What one block file contributed to a scan.
 struct FileResult {
@@ -417,7 +418,7 @@ struct FileResult {
 }
 
 /// The obfuscation key Bitcoin Core applies to its block files (`xor.dat`); zero when absent.
-fn read_xor_key(blocks_dir: &Path) -> Result<[u8; 8], BoxErr> {
+pub(crate) fn read_xor_key(blocks_dir: &Path) -> Result<[u8; 8], BoxErr> {
     let path = blocks_dir.join("xor.dat");
     match std::fs::read(&path) {
         Ok(bytes) if bytes.len() == 8 => {
@@ -434,7 +435,7 @@ fn read_xor_key(blocks_dir: &Path) -> Result<[u8; 8], BoxErr> {
 }
 
 /// Copy `buf[start..start + len]`, removing the file obfuscation (the key repeats from byte 0).
-fn unxor(buf: &[u8], start: usize, len: usize, key: &[u8; 8]) -> Vec<u8> {
+pub(crate) fn unxor(buf: &[u8], start: usize, len: usize, key: &[u8; 8]) -> Vec<u8> {
     let mut out = buf[start..start + len].to_vec();
     if *key != [0u8; 8] {
         for (i, byte) in out.iter_mut().enumerate() {
