@@ -21,10 +21,14 @@ Get help with by using the `-h` or `--help` flag.
 (edition 2024). Create the tables with `psql -d bitcoin -f setup.sql`.
 
 ```
+$ btcdb -h
+
+Defines our command line flags and options
+
 Usage: btcdb [OPTIONS] [COMMAND]
 
 Commands:
-  config    show, test or edit the btcdb configuration
+  config    show, test or edit the btcdb configuration (default: show)
   coinbase  track the block reward (coinbase) outputs of the blockchain
   help      Print this message or the help of the given subcommand(s)
 
@@ -119,8 +123,7 @@ each was mined and when it was first spent. Use it to see when block rewards mov
 Issue `btcdb coinbase -h` to get help.
 
 ```
-$ btcdb coinbase -h
-
+$  btcdb coinbase -h
 track the block reward (coinbase) outputs of the blockchain
 
 Usage: btcdb coinbase <COMMAND>
@@ -128,6 +131,7 @@ Usage: btcdb coinbase <COMMAND>
 Commands:
   status  show how far the coinbase tables have been ingested and scanned
   ingest  record the coinbase outputs of every block up to a height (N)
+  moves   report which recently spent coinbase outputs moved again (nothing is stored)
   scan    find the first spend of every tracked, still-unspent coinbase output
   help    Print this message or the help of the given subcommand(s)
 
@@ -289,28 +293,28 @@ How many blocks have been mined for each calendar year?
  order by 1 desc
  ```
 ```
-+------+-------+
-| year | count |
-|------+-------|
-| 2024 | 20363 |
-| 2023 | 53999 |
-| 2022 | 53188 |
-| 2021 | 52690 |
-| 2020 | 53227 |
-| 2019 | 54232 |
-| 2018 | 54491 |
-| 2017 | 55931 |
-| 2016 | 54854 |
-| 2015 | 54308 |
-| 2014 | 58862 |
-| 2013 | 63439 |
-| 2012 | 54540 |
-| 2011 | 59615 |
-| 2010 | 67928 |
-| 2009 | 32518 |
-+------+-------+
-SELECT 16
-Time: 0.628s
++----+-----+
+|year|count|
++----+-----+
+|2026|48959|
+|2025|53082|
+|2024|53473|
+|2023|53999|
+|2022|53188|
+|2021|52686|
+|2020|53222|
+|2019|54232|
+|2018|54498|
+|2017|55928|
+|2016|54851|
+|2015|54321|
+|2014|58865|
+|2013|63433|
+|2012|54526|
+|2011|59627|
+|2010|67920|
+|2009|32490|
++----+-----+
 ```
 So this aggregate query over the whole `blockstats` table happens in subsecond time.
 
